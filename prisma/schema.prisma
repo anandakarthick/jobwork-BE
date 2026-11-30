@@ -220,6 +220,8 @@ model LlmSetting {
   /// Claude engine: send only the price-list pages that match the BOQ (found with
   /// the pgvector search) instead of attaching the whole files. Off = whole files.
   pageSearch      Boolean  @default(false) @map("page_search")
+  /// Learn from the chats: each chat message is reviewed for rule corrections.
+  selfLearning    Boolean  @default(true) @map("self_learning")
 
   // Manually-maintained credit balances. Providers don't expose remaining
   // balance via the API key, so an admin sets these and usage is subtracted.
@@ -281,7 +283,10 @@ model Quote {
   id                  Int         @id @default(autoincrement())
   title               String?     @db.VarChar(190)
   status              QuoteStatus @default(PENDING)
-  customerId          Int         @map("customer_id")
+  /// Only quotes made before the CRM opportunity number have a customer.
+  customerId          Int?        @map("customer_id")
+  /// The CRM opportunity the quote belongs to, typed by the user.
+  crmOpportunityNo    String?     @map("crm_opportunity_no") @db.VarChar(100)
   categoryId          Int?        @map("category_id")
   /// Brand whose price list drives matching (v1: a single brand, e.g. "LK").
   brand               String?     @db.VarChar(80)
@@ -303,7 +308,7 @@ model Quote {
   createdAt           DateTime    @default(now()) @map("created_at")
   updatedAt           DateTime    @updatedAt @map("updated_at")
 
-  customer        Customer         @relation(fields: [customerId], references: [id])
+  customer        Customer?        @relation(fields: [customerId], references: [id], onDelete: Restrict)
   category        ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   priceListDocument ProductDocument? @relation(fields: [priceListDocumentId], references: [id], onDelete: SetNull)
   createdBy       User             @relation(fields: [createdById], references: [id])
@@ -311,8 +316,10 @@ model Quote {
   lines           QuoteLine[]
   messages        QuoteMessage[]
   emailLogs       EmailLog[]
+  ruleFeedback    RuleFeedback[]
 
   @@index([customerId])
+  @@index([crmOpportunityNo])
   @@index([status])
   @@index([createdById])
   @@index([createdAt])
@@ -328,6 +335,8 @@ model QuoteMessage {
   content   String      @db.Text
   /// Files the user attached to this chat message: [{name, path, mimeType}].
   attachments Json?
+  /// The user's verdict on an assistant message: "CORRECT" | "WRONG".
+  feedback  String?     @db.VarChar(10)
   createdAt DateTime    @default(now()) @map("created_at")
 
   quote Quote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
@@ -406,6 +415,10 @@ model Company {
   priceListDocuments ProductDocument[] @relation("CompanyPriceLists")
   prompts           BrandPrompt[]
   ruleGroups        BrandRuleGroup[]
+  commonRule        BrandCommonRule?
+  ruleVersions      BrandRuleVersion[]
+  ruleLessons       RuleLesson[]
+  ruleFeedback      RuleFeedback[]
 
   @@index([createdById])
   @@index([status])
@@ -541,10 +554,20 @@ model ProductDocument {
   aiPages      Int?         @map("ai_pages")
   aiTextFileId String?      @map("ai_text_file_id") @db.VarChar(120)
 
+  // ----- Price data (structured rows read in the background, checked against the PDF) -----
+  priceStatus    IngestStatus @default(NOT_STARTED) @map("price_status")
+  priceError     String?      @map("price_error") @db.Text
+  priceRows      Int?         @map("price_rows")
+  priceVerified  Int?         @map("price_verified")
+  /// Codes printed in the PDF that no price could be tied to.
+  priceUnpriced  Int?         @map("price_unpriced")
+  priceCheckedAt DateTime?    @map("price_checked_at")
+
   category       ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   company        Company?         @relation("CompanyPriceLists", fields: [companyId], references: [id], onDelete: SetNull)
   createdBy      User             @relation(fields: [createdById], references: [id])
   priceListItems PriceListItem[]
+  priceRecords   PriceRecord[]
   textChunks     ProductDocumentText[]
   quotes         Quote[]
 
@@ -726,4 +749,91 @@ model EmailLog {
   @@index([quoteId])
   @@index([createdAt])
   @@map("email_logs")
+}
+
+/// One catalogue number + price read from a price list, with the result of the
+/// check against the PDF: VERIFIED | REVIEW | FAILED. Only VERIFIED rows price quotes.
+model PriceRecord {
+  id          Int      @id @default(autoincrement())
+  documentId  Int      @map("document_id")
+  catalogNo   String   @map("catalog_no") @db.VarChar(160)
+  description String   @db.Text
+  listPrice   Decimal  @map("list_price") @db.Decimal(12, 2)
+  otherPrices Json?    @map("other_prices")
+  pageNo      Int      @map("page_no")
+  status      String   @db.VarChar(10)
+  note        String?  @db.VarChar(500)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  document ProductDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId, catalogNo])
+  @@index([documentId, status])
+  @@map("price_records")
+}
+
+/// The one rule of a brand; applied to every quote and chat of that brand.
+model BrandCommonRule {
+  companyId Int      @id @map("company_id")
+  content   String   @db.LongText
+  version   Int      @default(1)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@map("brand_common_rules")
+}
+
+/// Every saved text of a brand's common rule, so any change can be undone.
+model BrandRuleVersion {
+  id        Int      @id @default(autoincrement())
+  companyId Int      @map("company_id")
+  version   Int
+  content   String   @db.LongText
+  note      String?  @db.VarChar(190)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, version])
+  @@map("brand_rule_versions")
+}
+
+/// A lesson the chats taught: ACTIVE (added to the rule text of every quote),
+/// DISABLED (switched off by the user) or MERGED (written into the rule itself).
+model RuleLesson {
+  id           Int      @id @default(autoincrement())
+  companyId    Int      @map("company_id")
+  topic        String   @default("") @db.VarChar(120)
+  lesson       String   @db.Text
+  status       String   @default("ACTIVE") @db.VarChar(10)
+  wrongCount   Int      @default(0) @map("wrong_count")
+  correctCount Int      @default(0) @map("correct_count")
+  lastSeenAt   DateTime @default(now()) @map("last_seen_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  feedback RuleFeedback[]
+
+  @@index([companyId, status])
+  @@map("rule_lessons")
+}
+
+/// One correct / wrong response noticed in a chat, and the lesson it fed.
+model RuleFeedback {
+  id        Int      @id @default(autoincrement())
+  companyId Int      @map("company_id")
+  quoteId   Int?     @map("quote_id")
+  lessonId  Int?     @map("lesson_id")
+  verdict   String   @db.VarChar(10)
+  source    String   @db.VarChar(10)
+  detail    String   @db.Text
+  createdAt DateTime @default(now()) @map("created_at")
+
+  company Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  quote   Quote?      @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  lesson  RuleLesson? @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@map("rule_feedback")
 }

@@ -3,7 +3,6 @@ import { asyncHandler } from '../../middleware/async-handler';
 import { requireAuth, requirePermission } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import {
-  createCustomerSchema,
   idParamSchema,
   listCustomersSchema,
   updateCustomerSchema,
@@ -29,15 +28,6 @@ customerRouter.get(
   validate(idParamSchema, 'params'),
   asyncHandler(async (req, res) => {
     res.json(await customerService.getCustomer(Number(req.params.id)));
-  }),
-);
-
-customerRouter.post(
-  '/',
-  requirePermission('customers.create'),
-  validate(createCustomerSchema),
-  asyncHandler(async (req, res) => {
-    res.status(201).json(await customerService.createCustomer(req.body, req.user!.sub));
   }),
 );
 

@@ -6,9 +6,11 @@ import {
   candidatesSchema,
   docIdParamSchema,
   listItemsSchema,
+  listPricesSchema,
   setKindSchema,
 } from './price-list.schema';
 import * as priceListService from './price-list.service';
+import * as priceData from './price-data.service';
 import { findCandidates } from './price-list.retrieval';
 
 /**
@@ -58,6 +60,28 @@ priceListRouter.get(
   validate(listItemsSchema, 'query'),
   asyncHandler(async (req, res) => {
     res.json(await priceListService.listItems(Number(req.params.docId), req.query as never));
+  }),
+);
+
+// Price data: the structured rows of a file with their check against the PDF.
+priceListRouter.get(
+  '/documents/:docId/prices',
+  requirePermission('companies.view'),
+  validate(docIdParamSchema, 'params'),
+  validate(listPricesSchema, 'query'),
+  asyncHandler(async (req, res) => {
+    res.json(await priceData.listPriceRecords(Number(req.params.docId), req.query as never));
+  }),
+);
+
+// Read and check a file's price data again (background, no AI cost).
+priceListRouter.post(
+  '/documents/:docId/prices/rebuild',
+  requirePermission('companies.edit'),
+  validate(docIdParamSchema, 'params'),
+  asyncHandler(async (req, res) => {
+    await priceData.startPriceData(Number(req.params.docId));
+    res.status(202).json({ started: true });
   }),
 );
 

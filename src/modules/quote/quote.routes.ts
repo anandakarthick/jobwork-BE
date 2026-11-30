@@ -8,6 +8,8 @@ import {
   createQuoteSchema,
   idParamSchema,
   listQuotesSchema,
+  messageFeedbackSchema,
+  messageParamsSchema,
   updateQuoteSchema,
 } from './quote.schema';
 import * as quoteService from './quote.service';
@@ -45,7 +47,7 @@ quoteRouter.get(
   }),
 );
 
-// Multipart: customerId/categoryId/brand/title/defaultDiscountPct + `documents` files.
+// Multipart: crmOpportunityNo/categoryId/brand/title/defaultDiscountPct + `documents` files.
 quoteRouter.post(
   '/',
   requirePermission('jobwork.create'),
@@ -64,7 +66,7 @@ quoteRouter.post(
   }),
 );
 
-// Change the chat's name, customer, brands or selected rules.
+// Change the chat's name, CRM opportunity number or brands.
 quoteRouter.patch(
   '/:id',
   requirePermission('jobwork.create'),
@@ -114,6 +116,19 @@ quoteRouter.post(
     }
     const message = await quoteService.addQuoteMessage(Number(req.params.id), content, attachments);
     res.status(201).json(message);
+  }),
+);
+
+// 👍 / 👎 on a reply — feeds the self-learning of the common rule.
+quoteRouter.post(
+  '/:id/messages/:messageId/feedback',
+  requirePermission('jobwork.create'),
+  validate(messageParamsSchema, 'params'),
+  validate(messageFeedbackSchema),
+  asyncHandler(async (req, res) => {
+    res.json(
+      await quoteService.setMessageFeedback(Number(req.params.id), Number(req.params.messageId), req.body),
+    );
   }),
 );
 

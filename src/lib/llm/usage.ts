@@ -47,20 +47,23 @@ function ratesFor(provider: string, model: string): [number, number] {
 /**
  * Cost in USD for a call, given its token counts. `inputTokens` is ALL input;
  * the cached part of it is priced as Anthropic bills it — read from cache at
- * 0.1× the input rate, written to the (5-minute) cache at 1.25×.
+ * 0.1× the input rate, written to the 5-minute cache at 1.25×, to the 1-hour
+ * cache at 2× (`write1hTokens` is the 1-hour part of `writeTokens`).
  */
 export function estimateCostUsd(
   provider: string,
   model: string,
   inputTokens: number,
   outputTokens: number,
-  cache: { readTokens?: number; writeTokens?: number } = {},
+  cache: { readTokens?: number; writeTokens?: number; write1hTokens?: number } = {},
 ): number {
   const [inRate, outRate] = ratesFor(provider, model);
   const read = cache.readTokens ?? 0;
   const write = cache.writeTokens ?? 0;
+  const write1h = Math.min(cache.write1hTokens ?? 0, write);
   const plain = Math.max(0, inputTokens - read - write);
-  return ((plain + read * 0.1 + write * 1.25) / 1_000_000) * inRate + (outputTokens / 1_000_000) * outRate;
+  const cachedIn = read * 0.1 + (write - write1h) * 1.25 + write1h * 2;
+  return ((plain + cachedIn) / 1_000_000) * inRate + (outputTokens / 1_000_000) * outRate;
 }
 
 /** Record one call's usage. Fire-and-forget — never break the pipeline on a log error. */
@@ -72,12 +75,15 @@ export async function recordUsage(input: {
   /** Of inputTokens: the part read from / written to the prompt cache (priced accordingly). */
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /** Of cacheWriteTokens: the part written to the 1-hour cache. */
+  cacheWrite1hTokens?: number;
   feature?: string;
 }): Promise<void> {
   try {
     const costUsd = estimateCostUsd(input.provider, input.model, input.inputTokens, input.outputTokens, {
       readTokens: input.cacheReadTokens,
       writeTokens: input.cacheWriteTokens,
+      write1hTokens: input.cacheWrite1hTokens,
     });
     await prisma.llmUsage.create({
       data: {

@@ -176,6 +176,7 @@ export async function getLlmSettings() {
     quoteEngine: (row?.quoteEngine as 'database' | 'claude' | undefined) ?? 'database',
     anthropicWorkspaceId: row?.anthropicWorkspaceId ?? '',
     pageSearch: Boolean(row?.pageSearch),
+    selfLearning: row?.selfLearning ?? true,
     pageSearchAvailable: vectorDbConfigured(),
     openaiKeySet: Boolean(row?.openaiApiKey),
     anthropicKeySet: Boolean(row?.anthropicApiKey),
@@ -234,6 +235,7 @@ export async function updateLlmSettings(input: UpdateLlmInput) {
   if (input.quoteEngine !== undefined) update.quoteEngine = input.quoteEngine;
   if (input.anthropicWorkspaceId !== undefined) update.anthropicWorkspaceId = input.anthropicWorkspaceId || null;
   if (input.pageSearch !== undefined) update.pageSearch = input.pageSearch;
+  if (input.selfLearning !== undefined) update.selfLearning = input.selfLearning;
   // Setting a balance resets its "as of" instant, so spend is counted from now.
   if (input.openaiBalance !== undefined) {
     update.openaiBalance = input.openaiBalance;
@@ -262,6 +264,7 @@ export async function updateLlmSettings(input: UpdateLlmInput) {
       quoteEngine: input.quoteEngine ?? 'database',
       anthropicWorkspaceId: input.anthropicWorkspaceId || null,
       pageSearch: input.pageSearch ?? false,
+      selfLearning: input.selfLearning ?? true,
       openaiApiKey: input.clearOpenaiKey ? null : input.openaiApiKey || null,
       anthropicApiKey: input.clearAnthropicKey ? null : input.anthropicApiKey || null,
     },

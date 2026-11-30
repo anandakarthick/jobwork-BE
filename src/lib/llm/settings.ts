@@ -13,6 +13,8 @@ export interface LlmConfig {
   anthropicWorkspaceId: string;
   /** Claude engine: send only the matching price-list pages (pgvector search). */
   pageSearch: boolean;
+  /** Learn rule corrections from the chats (one small request per message). */
+  selfLearning: boolean;
 }
 
 /**
@@ -31,5 +33,6 @@ export async function getEffectiveLlmConfig(): Promise<LlmConfig> {
     quoteEngine: row?.quoteEngine === 'claude' ? 'claude' : 'database',
     anthropicWorkspaceId: row?.anthropicWorkspaceId?.trim() || '',
     pageSearch: Boolean(row?.pageSearch),
+    selfLearning: row?.selfLearning ?? true,
   };
 }

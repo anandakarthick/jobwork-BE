@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
+import { startPriceData } from '../price-list/price-data.service';
 import { HttpError } from '../../lib/http-error';
 import { ingestDocument } from '../price-list/price-list.service';
 import { getDocumentText, startTextExtraction } from '../price-list/price-list.text';
@@ -148,6 +149,12 @@ const priceListSelect = {
   aiTrainedAt: true,
   aiFileKind: true,
   aiPages: true,
+  priceStatus: true,
+  priceError: true,
+  priceRows: true,
+  priceVerified: true,
+  priceUnpriced: true,
+  priceCheckedAt: true,
 } satisfies Prisma.ProductDocumentSelect;
 
 /** True when Get Quote runs on files trained into Claude (Settings → API Keys). */
@@ -206,6 +213,8 @@ export async function addPriceLists(
       },
       select: { id: true },
     });
+    // Structured price data is read and checked in the background (local, no AI cost).
+    await startPriceData(doc.id);
     if (claude) {
       // Knowledge-in-Claude engine: nothing is parsed or stored in our tables, and
       // nothing is sent to Claude until the user clicks Train on the file.

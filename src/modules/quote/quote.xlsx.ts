@@ -15,7 +15,8 @@ import type { PricedLine } from './quote.pipeline';
 
 export interface QuoteMeta {
   title?: string | null;
-  customerName: string;
+  /** CRM opportunity number (quotes made before it: the customer). */
+  quoteFor: string;
   brand?: string | null;
 }
 
@@ -59,8 +60,8 @@ export async function buildQuoteWorkbook(meta: QuoteMeta, lines: PricedLine[]): 
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Quote');
 
-  ws.addRow([`Quote: ${meta.title ?? meta.customerName}`]);
-  ws.addRow([`Customer: ${meta.customerName}`, '', `Brand: ${meta.brand ?? ''}`]);
+  ws.addRow([`Quote: ${meta.title ?? meta.quoteFor}`]);
+  ws.addRow([`CRM Opportunity: ${meta.quoteFor}`, '', `Brand: ${meta.brand ?? ''}`]);
   ws.addRow([]);
 
   const headerRow = ws.addRow(header);

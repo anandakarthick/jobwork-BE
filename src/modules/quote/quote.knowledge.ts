@@ -21,10 +21,13 @@
  * When any file is not indexed (or the search fails) the whole files are
  * attached exactly as before.
  */
+import fs from 'fs';
+import path from 'path';
 import type { LlmMessage, LlmProvider } from '../../lib/llm';
 import { HttpError } from '../../lib/http-error';
 import { getPromptText } from '../prompts/prompt.service';
 import { knowledgeFilesForBrands, selectKnowledgeFileIds, transientBrandText } from '../companies/knowledge.service';
+import { applyPriceData, type PriceDataUse } from '../price-list/price-data.service';
 import type { BomBoard } from './quote.bom';
 import {
   pageSearchReady,
@@ -87,6 +90,8 @@ export interface KnowledgeResult {
   total: number;
   /** Items whose code/price could not be found in the files (voided). */
   voided: string[];
+  /** What the verified price data (price_records) confirmed, filled or corrected. */
+  priceData: PriceDataUse;
   /** Page search: what was sent instead of the whole files (null = whole files). */
   pagesSent?: { pages: number; totalPages: number; chars: number; plannedSections: number } | null;
 }
@@ -95,9 +100,26 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Strip ``` fences and parse a JSON value the model returned. */
 function parseJson<T>(raw: string): T {
-  const cleaned = raw.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+  const cleaned = raw.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/i, '').trim();
   const start = cleaned.search(/[[{]/);
-  return JSON.parse(start > 0 ? cleaned.slice(start) : cleaned) as T;
+  try {
+    return JSON.parse(start > 0 ? cleaned.slice(start) : cleaned) as T;
+  } catch (e) {
+    // Keep the raw answer for diagnosis and tell the user what actually happened.
+    let saved = '';
+    try {
+      const dir = path.resolve(process.cwd(), 'logs');
+      fs.mkdirSync(dir, { recursive: true });
+      saved = path.join(dir, `claude-answer-${Date.now()}.txt`);
+      fs.writeFileSync(saved, raw, 'utf8');
+    } catch {
+      saved = '';
+    }
+    throw new Error(
+      `Claude's answer is not complete JSON (${raw.length} characters${raw.trim() ? '' : ' — empty answer'}; ` +
+        `${(e as Error).message}). Please try again.${saved ? ` Raw answer saved to ${saved}` : ''}`,
+    );
+  }
 }
 
 /** The brand files a quote attaches; a clear error when a brand isn't trained. */
@@ -172,6 +194,11 @@ export function verifyAgainstText(
 }
 
 /** Sanitise the model's JSON into typed boards (missing fields defaulted). */
+/** Feeder order inside a board: incoming, outgoing, anything else. */
+function feederRank(role: KnowledgeFeeder['feederRole']): number {
+  return role === 'incoming' ? 0 : role === 'outgoing' ? 1 : 2;
+}
+
 function normaliseBoards(raw: unknown): KnowledgeBoard[] {
   const src = Array.isArray(raw) ? raw : [];
   const num = (v: unknown, d: number) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
@@ -218,7 +245,9 @@ function normaliseBoards(raw: unknown): KnowledgeBoard[] {
             items,
           } satisfies KnowledgeFeeder;
         })
-        .filter((f) => f.items.length > 0);
+        .filter((f) => f.items.length > 0)
+        // Incomer(s) first, then outgoings, then the rest — the model's order otherwise (stable sort).
+        .sort((a, b) => feederRank(a.feederRole) - feederRank(b.feederRole));
       return { name: String(board.name ?? 'Panel').trim().slice(0, 120), boardQty: num(board.boardQty, 1), feeders } satisfies KnowledgeBoard;
     })
     .filter((b) => b.feeders.length > 0);
@@ -302,10 +331,15 @@ async function finishBoards(
       ...second.voided,
     ];
   }
+  // Prices come from the verified price data wherever it holds the code.
+  const priceData = await applyPriceData(
+    boards.flatMap((b) => b.feeders.flatMap((f) => f.items)),
+    files.map((f) => f.id),
+  );
   const { bom, lines } = toQuoteShape(boards, defaultDiscountPct);
   const total = lines.length;
   const matched = lines.filter((l) => l.catalogNo).length;
-  return { boards: bom, lines, summary, matched, total, voided };
+  return { boards: bom, lines, summary, matched, total, voided, priceData };
 }
 
 /**
@@ -371,7 +405,8 @@ export interface GenerateInput {
   rulesText: string;
   customerNotes: string;
   boqText: string;
-  customerName: string;
+  /** The CRM opportunity (older quotes: the customer) the quote is for. */
+  quoteFor: string;
   defaultDiscountPct: number;
   /** Send only the matching price-list pages (Settings → API Keys) when the index is ready. */
   pageSearch?: boolean;
@@ -416,12 +451,12 @@ export async function generateWithKnowledge(input: GenerateInput): Promise<Knowl
   const system = await getPromptText('quote.knowledge.system');
   const ruleNote =
     input.ruleFileIds.length || input.rulesText.trim()
-      ? `BRAND RULES (chosen for this quote): ${input.ruleFileIds.length ? `${input.ruleFileIds.length} rule file(s) are attached after the price lists.` : ''}` +
+      ? `BRAND RULES (apply to every quote): ${input.ruleFileIds.length ? `${input.ruleFileIds.length} rule file(s) are attached after the price lists.` : ''}` +
         (input.rulesText.trim() ? `\n${input.rulesText.trim()}` : '') +
         '\n\n'
-      : 'BRAND RULES: none selected.\n\n';
+      : 'BRAND RULES: none.\n\n';
   const user =
-    `CUSTOMER: ${input.customerName}\nBRANDS: ${input.brands.join(', ')}\n\n` +
+    `QUOTATION FOR: ${input.quoteFor}\nBRANDS: ${input.brands.join(', ')}\n\n` +
     ruleNote +
     (input.customerNotes.trim() ? `CUSTOMER MESSAGE:\n${input.customerNotes.trim()}\n\n` : '') +
     `BOQ (bill of quantities):\n${input.boqText.slice(0, 160_000)}\n\n` +
@@ -431,7 +466,14 @@ export async function generateWithKnowledge(input: GenerateInput): Promise<Knowl
     const raw = await input.provider.completeWithKnowledge!(
       pages
         ? { fileIds: input.ruleFileIds, contextText: await pagesAsText(files, pages), messages: [{ role: 'user', content: user }] }
-        : { fileIds: [...selectKnowledgeFileIds(files).fileIds, ...input.ruleFileIds], messages: [{ role: 'user', content: user }] },
+        : (() => {
+            const priceListIds = selectKnowledgeFileIds(files).fileIds;
+            return {
+              fileIds: [...priceListIds, ...input.ruleFileIds],
+              stableFileCount: priceListIds.length,
+              messages: [{ role: 'user' as const, content: user }],
+            };
+          })(),
       { system, json: true, maxTokens: 24000, label: pages ? 'quote:knowledge-pages' : 'quote:knowledge' },
     );
     const parsed = parseJson<{ summary?: string; boards?: unknown }>(raw);
@@ -480,7 +522,8 @@ export interface ChatInput {
   brands: string[];
   ruleFileIds: string[];
   rulesText: string;
-  customerName: string;
+  /** The CRM opportunity (older quotes: the customer) the quote is for. */
+  quoteFor: string;
   currentBoards: BomBoard[] | null;
   history: LlmMessage[];
   message: string;
@@ -524,7 +567,7 @@ export async function chatWithKnowledge(input: ChatInput): Promise<ChatResult> {
     })),
   }));
   const context =
-    `CUSTOMER: ${input.customerName}\nBRANDS: ${input.brands.join(', ')}\n\n` +
+    `QUOTATION FOR: ${input.quoteFor}\nBRANDS: ${input.brands.join(', ')}\n\n` +
     (input.ruleFileIds.length ? `BRAND RULES: ${input.ruleFileIds.length} rule file(s) are attached after the price lists.\n` : '') +
     (input.rulesText.trim() ? `BRAND RULES (text):\n${input.rulesText.trim()}\n\n` : '\n') +
     `CURRENT BOM (items carry: requirement, description, catalogNo, make, qty, listPrice, note):\n${JSON.stringify(current)}`;
@@ -553,7 +596,10 @@ export async function chatWithKnowledge(input: ChatInput): Promise<ChatResult> {
     const raw = await input.provider.completeWithKnowledge!(
       pg
         ? { fileIds: input.ruleFileIds, contextText: await pagesAsText(files, pg), messages }
-        : { fileIds: [...selectKnowledgeFileIds(files).fileIds, ...input.ruleFileIds], messages },
+        : (() => {
+            const priceListIds = selectKnowledgeFileIds(files).fileIds;
+            return { fileIds: [...priceListIds, ...input.ruleFileIds], stableFileCount: priceListIds.length, messages };
+          })(),
       { system, json: true, maxTokens: 24000, label: pg ? 'quote:knowledge-chat-pages' : 'quote:knowledge-chat' },
     );
     const parsed = parseJson<{ reply?: string; bom?: unknown; fileName?: string | null }>(raw);

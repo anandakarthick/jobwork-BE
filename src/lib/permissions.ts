@@ -42,7 +42,6 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     module: 'Customers',
     permissions: [
       { key: 'customers.view', label: 'View' },
-      { key: 'customers.create', label: 'Create' },
       { key: 'customers.edit', label: 'Edit' },
       { key: 'customers.delete', label: 'Delete' },
     ],

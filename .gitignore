@@ -18,3 +18,4 @@ db/*.sql
 
 # Local embedding model download (scripts/embed.py)
 .cache/
+logs/

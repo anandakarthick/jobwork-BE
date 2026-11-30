@@ -39,7 +39,7 @@ function textToHtml(text: string): string {
 async function buildQuoteContext(
   quoteId: number,
   senderId: number,
-): Promise<{ context: RenderContext; to: string; customerName: string; product: string | null }> {
+): Promise<{ context: RenderContext; to: string; customerName: string; reference: string; product: string | null }> {
   const quote = await prisma.quote.findUnique({
     where: { id: quoteId },
     include: {
@@ -58,8 +58,8 @@ async function buildQuoteContext(
   const senderName = sender?.name ?? '';
 
   const context: RenderContext = {
-    recipient_name: quote.customer.name,
-    recipient_email: quote.customer.email ?? '',
+    recipient_name: quote.customer?.name ?? 'Customer',
+    recipient_email: quote.customer?.email ?? '',
     product: quote.category?.name ?? '',
     brand: quote.brand ?? '',
     quote_title: quote.title ?? quote.category?.name ?? 'Quotation',
@@ -74,8 +74,9 @@ async function buildQuoteContext(
 
   return {
     context,
-    to: quote.customer.email ?? '',
-    customerName: quote.customer.name,
+    to: quote.customer?.email ?? '',
+    customerName: quote.customer?.name ?? 'Customer',
+    reference: quote.crmOpportunityNo ?? quote.customer?.name ?? context.quote_number ?? '',
     product: quote.category?.name ?? null,
   };
 }
@@ -86,8 +87,8 @@ async function buildQuoteContext(
  * letter-pad design (no content templates involved).
  */
 export async function getQuotePrefill(quoteId: number, senderId: number) {
-  const { context, to, customerName, product } = await buildQuoteContext(quoteId, senderId);
-  const subject = `Quotation${product ? ` — ${product}` : ''} for ${customerName}`;
+  const { context, to, customerName, reference, product } = await buildQuoteContext(quoteId, senderId);
+  const subject = `Quotation${product ? ` — ${product}` : ''} for ${reference}`;
   const message =
     `Dear ${customerName},\n\n` +
     `Thank you for your enquiry. Please find attached our quotation ` +

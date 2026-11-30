@@ -10,6 +10,8 @@ export const updateLlmSchema = z.object({
   anthropicWorkspaceId: z.string().trim().max(80).optional(),
   // Claude engine: send only the matching price-list pages (pgvector) instead of whole files.
   pageSearch: z.coerce.boolean().optional(),
+  // Learn rule corrections from the chats.
+  selfLearning: z.coerce.boolean().optional(),
   // Keys: provide a value to set; omit or leave empty to keep the current one.
   openaiApiKey: z.string().max(500).optional(),
   anthropicApiKey: z.string().max(500).optional(),

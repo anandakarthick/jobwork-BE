@@ -6,6 +6,7 @@ import { customerRouter } from './modules/customers/customer.routes';
 import { emailRouter } from './modules/email/email.routes';
 import { jobworkRouter } from './modules/jobwork/jobwork.routes';
 import { priceListRouter } from './modules/price-list/price-list.routes';
+import { ruleRouter } from './modules/rules/rule.routes';
 import { quoteRouter } from './modules/quote/quote.routes';
 import { roleRouter } from './modules/roles/role.routes';
 import { userRouter } from './modules/users/user.routes';
@@ -19,6 +20,7 @@ apiRouter.get('/health', (_req, res) => {
 
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/categories', categoryRouter);
+apiRouter.use('/companies', ruleRouter);
 apiRouter.use('/companies', companyRouter);
 apiRouter.use('/customers', customerRouter);
 apiRouter.use('/email', emailRouter);

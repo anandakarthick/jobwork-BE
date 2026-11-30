@@ -13,6 +13,10 @@ export const listItemsSchema = z.object({
   search: z.string().trim().max(160).optional(),
 });
 
+export const listPricesSchema = listItemsSchema.extend({
+  status: z.enum(['VERIFIED', 'REVIEW', 'FAILED']).optional(),
+});
+
 /** Body for the candidate-retrieval endpoint (a single requirement line). */
 export const candidatesSchema = z.object({
   poles: z.number().int().positive().optional().nullable(),

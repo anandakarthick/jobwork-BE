@@ -4,7 +4,8 @@ import { rankCandidates } from '../price-list/price-list.retrieval';
 import { HttpError } from '../../lib/http-error';
 import { getEffectiveLlmConfig, getLlmProvider, type LlmMessage } from '../../lib/llm';
 import { chatWithKnowledge, generateWithKnowledge, type KnowledgeResult } from './quote.knowledge';
-import { knowledgeRulesForQuote } from '../companies/knowledge.service';
+import { commonRulesForBrands } from '../rules/rule.service';
+import { learnInBackground, type Verdict } from '../rules/learning.service';
 import { readInputs, type InputFile } from './quote.reader';
 import {
   applyRuleAccessories,
@@ -15,7 +16,6 @@ import {
   priceLines,
   retrieveCandidates,
 } from './quote.pipeline';
-import { getTrainedPromptText, listPromptsForBrands } from '../companies/company.service';
 import { retrieveReferenceSnippets } from '../price-list/price-list.text';
 import { buildQuoteWorkbook } from './quote.xlsx';
 import { buildBomWorkbook, groupIntoBom, type BomBoard, type BomFeeder, type BomItem } from './quote.bom';
@@ -39,28 +39,13 @@ const detailInclude = {
   messages: { orderBy: { createdAt: 'asc' } },
 } satisfies Prisma.QuoteInclude;
 
-/** The rule ids stored on a quote, or null when it uses every trained prompt. */
-function quotePromptIds(quote: { promptIds: Prisma.JsonValue | null }): number[] | null {
-  return Array.isArray(quote.promptIds)
-    ? quote.promptIds.filter((v): v is number => typeof v === 'number')
-    : null;
+/** What the quote is for: its CRM opportunity, or the customer of an older quote. */
+function quoteFor(q: { id: number; crmOpportunityNo: string | null; customer?: { name: string } | null }): string {
+  return q.crmOpportunityNo || q.customer?.name || `Quote ${q.id}`;
 }
 
-/** A quote with its chosen rules resolved to names, for the chat header. */
 export async function getQuote(id: number) {
-  const quote = await prisma.quote.findUniqueOrThrow({ where: { id }, include: detailInclude });
-  const ids = quotePromptIds(quote);
-  const rules = ids
-    ? await prisma.brandPrompt.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, name: true, group: { select: { name: true } }, company: { select: { name: true } } },
-        orderBy: [{ group: { sortOrder: 'asc' } }, { id: 'asc' }],
-      })
-    : [];
-  return {
-    ...quote,
-    rules: rules.map((r) => ({ id: r.id, name: r.name, group: r.group?.name ?? '', brand: r.company.name })),
-  };
+  return prisma.quote.findUniqueOrThrow({ where: { id }, include: detailInclude });
 }
 
 export async function listQuotes(query: ListQuotesQuery) {
@@ -117,47 +102,39 @@ async function resolvePriceListDocumentIds(input: CreateQuoteInput): Promise<num
   return [...new Set(ids)];
 }
 
-/** Auto-name a chat from its customer and BOQ file, e.g. "Acme — Panel BOQ". */
-function autoTitle(customer: string, files: StoredFile[]): string {
+/** Auto-name a chat from its CRM opportunity and BOQ file, e.g. "OPP-1042 — Panel BOQ". */
+function autoTitle(crmOpportunityNo: string, files: StoredFile[]): string {
   const file = files[0]?.originalName.replace(/\.[^.]+$/, '').trim();
-  return `${customer}${file ? ` — ${file}` : ''}`.slice(0, 190);
+  return `${crmOpportunityNo}${file ? ` — ${file}` : ''}`.slice(0, 190);
 }
 
 /**
- * Change a chat's name, customer, brands or selected rules. The new brands and
- * rules apply to every later message and to the next regeneration; the lines
+ * Change a chat's name, CRM opportunity number or brands. The new brands
+ * apply to every later message and to the next regeneration; the lines
  * already generated are left as they are until the user regenerates.
  */
 export async function updateQuote(id: number, input: UpdateQuoteInput) {
-  if (input.customerId !== undefined) {
-    const customer = await prisma.customer.findUnique({ where: { id: input.customerId } });
-    if (!customer) throw HttpError.badRequest('Customer not found');
-  }
   await prisma.quote.update({
     where: { id },
     data: {
       ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.customerId !== undefined ? { customerId: input.customerId } : {}),
+      ...(input.crmOpportunityNo !== undefined ? { crmOpportunityNo: input.crmOpportunityNo } : {}),
       ...(input.brand !== undefined ? { brand: input.brand } : {}),
-      ...(input.promptIds !== undefined ? { promptIds: input.promptIds } : {}),
     },
   });
   return getQuote(id);
 }
 
 export async function createQuote(input: CreateQuoteInput, files: StoredFile[], userId: number) {
-  const customer = await prisma.customer.findUnique({ where: { id: input.customerId } });
-  if (!customer) throw HttpError.badRequest('Customer not found');
   if (files.length === 0) throw HttpError.badRequest('Upload at least one input document');
 
   const priceListDocumentId = (await resolvePriceListDocumentIds(input))[0] ?? null;
 
   const quote = await prisma.quote.create({
     data: {
-      title: input.title || autoTitle(customer.name, files),
+      title: input.title || autoTitle(input.crmOpportunityNo, files),
       status: 'PROCESSING',
-      promptIds: input.promptIds ?? undefined,
-      customerId: input.customerId,
+      crmOpportunityNo: input.crmOpportunityNo,
       categoryId: input.categoryId ?? null,
       brand: input.brand ?? null,
       priceListDocumentId,
@@ -340,8 +317,14 @@ function knowledgeReply(result: KnowledgeResult, brands: string[], ruleNames: st
       ? `\n\nNot confirmed in the price list (cleared, please verify): ${result.voided.slice(0, 12).join('; ')}` +
         (result.voided.length > 12 ? ` … and ${result.voided.length - 12} more.` : '.')
       : '') +
+    (result.priceData.corrected.length
+      ? `\n\nPrices corrected from the verified price data: ${result.priceData.corrected.slice(0, 12).join('; ')}.`
+      : '') +
+    `\n\nPrice check: ${result.priceData.confirmed} price(s) confirmed` +
+    (result.priceData.filled ? `, ${result.priceData.filled} filled in` : '') +
+    ` by the verified price data.` +
     `\n\nApplied: ` +
-    (ruleNames.length ? `rules ${ruleNames.join(', ')}` : 'no brand rules') +
+    (ruleNames.length ? ruleNames.join(', ') : 'no common rule (add one on the brand page)') +
     (result.pagesSent
       ? `; ${result.pagesSent.pages} of ${result.pagesSent.totalPages} price-list pages (page search).`
       : `; brand files trained into Claude.`) +
@@ -363,32 +346,26 @@ async function processQuote(quoteId: number, input: CreateQuoteInput, files: Sto
     const llmCfg = await getEffectiveLlmConfig();
     if (llmCfg.quoteEngine === 'claude') {
       const brands = parseBrands(input.brand);
-      const promptIds = input.promptIds ?? null;
       setProgress(quoteId, 'read', `Reading ${files.map((f) => f.originalName).join(', ')}`);
       const boqText = await readInputs(
         files.map((f) => ({ fileName: f.originalName, mimeType: f.mimeType, path: f.path })),
       );
-      const customer = await prisma.customer.findUnique({ where: { id: input.customerId }, select: { name: true } });
-      // The selected rules: trained ones by file id, untrained ones as text.
-      const rules = await knowledgeRulesForQuote(brands, promptIds);
+      // The brands' common rules (with the lessons learned) always apply, as text.
+      const rules = await commonRulesForBrands(brands);
       const result = await generateWithKnowledge({
         provider,
         brands,
-        ruleFileIds: rules.fileIds,
-        rulesText: rules.inlineText,
-        rulesAllText: rules.allText,
+        ruleFileIds: [],
+        rulesText: rules.text,
         pageSearch: llmCfg.pageSearch,
         customerNotes: input.message ?? '',
         boqText,
-        customerName: customer?.name ?? '',
+        quoteFor: input.crmOpportunityNo,
         defaultDiscountPct: input.defaultDiscountPct ?? 0,
         onProgress: (stage, detail) => setProgress(quoteId, stage, detail),
       });
-      const ruleNames = (await listPromptsForBrands(brands))
-        .filter((p) => (promptIds ? promptIds.includes(p.id) : p.train))
-        .map((p) => `${p.brand} · ${p.name || `Rule ${p.id}`}`);
       setProgress(quoteId, 'save', `Saving ${result.lines.length} line(s) and the BOM`);
-      await saveKnowledgeResult(quoteId, provider.name, result, knowledgeReply(result, brands, ruleNames, "Here's your draft quote"));
+      await saveKnowledgeResult(quoteId, provider.name, result, knowledgeReply(result, brands, rules.names, "Here's your draft quote"));
       return;
     }
 
@@ -411,7 +388,7 @@ async function processQuote(quoteId: number, input: CreateQuoteInput, files: Sto
     const brandLabel = brands.join(', ');
     setProgress(quoteId, 'read', `Reading ${files.map((f) => f.originalName).join(', ')}`);
     const inputText = await readInputs(inputFiles);
-    const promptIds = input.promptIds ?? null;
+    const rules = await commonRulesForBrands(brands);
 
     // Merge the pools of every selected brand's price list into one candidate set.
     const pool = await prisma.priceListItem.findMany({
@@ -425,16 +402,14 @@ async function processQuote(quoteId: number, input: CreateQuoteInput, files: Sto
       categoryName: category?.name ?? '',
       defaultDiscountPct: input.defaultDiscountPct ?? 0,
       customerNotes: input.message,
-      brandNotes: await getTrainedPromptText(brands, promptIds),
+      brandNotes: rules.text,
       brands,
       pool,
     });
 
     // Tell the user exactly what shaped this draft, so they can see their rules
     // and instructions were applied (and which reference files were available).
-    const ruleNames = (await listPromptsForBrands(brands))
-      .filter((p) => (promptIds ? promptIds.includes(p.id) : p.train))
-      .map((p) => `${p.brand} · ${p.name || `Rule ${p.id}`}`);
+    const ruleNames = rules.names;
     const refFiles = await prisma.productDocument.findMany({
       where: { company: { name: { in: brands } }, textStatus: 'COMPLETED', textChars: { gt: 0 } },
       select: { name: true, fileName: true },
@@ -445,7 +420,7 @@ async function processQuote(quoteId: number, input: CreateQuoteInput, files: Sto
       `I matched ${matchedCount} of ${total} line(s)` +
       (reviewCount ? `, with ${reviewCount} flagged for review.` : '.') +
       `\n\nApplied: ` +
-      (ruleNames.length ? `rules ${ruleNames.join(', ')}` : 'no brand rules') +
+      (ruleNames.length ? ruleNames.join(', ') : 'no common rule (add one on the brand page)') +
       (input.message ? '; your instructions' : '') +
       (refFiles.length
         ? `; reference files ${refFiles.map((f) => f.name || f.fileName).join(', ')}`
@@ -483,7 +458,7 @@ async function processQuote(quoteId: number, input: CreateQuoteInput, files: Sto
 }
 
 /** `Customer-Product-DD.MM.YYYY` with filesystem-safe segments (quote's date). */
-export function quoteFileBaseName(customer: string, product: string | null, when: Date): string {
+export function quoteFileBaseName(reference: string, product: string | null, when: Date): string {
   const clean = (s: string) =>
     s
       .trim()
@@ -495,7 +470,7 @@ export function quoteFileBaseName(customer: string, product: string | null, when
   const dd = String(when.getDate()).padStart(2, '0');
   const mm = String(when.getMonth() + 1).padStart(2, '0');
   const date = `${dd}.${mm}.${when.getFullYear()}`;
-  return [clean(customer), clean(product ?? 'product'), date].join('-');
+  return [clean(reference), clean(product ?? 'product'), date].join('-');
 }
 
 /** Build the downloadable .xlsx for a completed quote. */
@@ -511,11 +486,11 @@ export async function buildQuoteXlsx(id: number): Promise<{ buffer: Buffer; file
   });
   if (!quote) throw HttpError.notFound('Quote not found');
 
-  // Every chat gets its OWN file name: customer + the BOQ it was made from (or the
+  // Every chat gets its OWN file name: CRM opportunity + the BOQ it was made from (or the
   // product category) + date + the quote number — so two quotes for the same
-  // customer on the same day never share a name and never replace each other.
+  // opportunity on the same day never share a name and never replace each other.
   const boqName = quote.documents[0]?.fileName.replace(/\.[^.]+$/, '') ?? null;
-  const baseName = `${quoteFileBaseName(quote.customer.name, quote.category?.name ?? boqName, quote.createdAt)}-Q${quote.id}`;
+  const baseName = `${quoteFileBaseName(quoteFor(quote), quote.category?.name ?? boqName, quote.createdAt)}-Q${quote.id}`;
   // A name set from the chat ("rename the file to …") overrides the derived one.
   const nameFor = (fallback: string) => `${quote.downloadName?.trim() || fallback}.xlsx`;
 
@@ -534,9 +509,10 @@ export async function buildQuoteXlsx(id: number): Promise<{ buffer: Buffer; file
     const mm = String(when.getMonth() + 1).padStart(2, '0');
     const buffer = await buildBomWorkbook(
       {
-        projectName: quote.title ?? quote.customer.name,
+        projectName: quote.title ?? quoteFor(quote),
         offerNumber: `JW-${quote.id}`,
-        customerName: quote.customer.name,
+        crmOpportunityNo: quote.crmOpportunityNo,
+        customerName: quote.customer?.name ?? null,
         revision: `1 / ${dd}-${mm}-${when.getFullYear()}`,
       },
       boards,
@@ -578,7 +554,7 @@ export async function buildQuoteXlsx(id: number): Promise<{ buffer: Buffer; file
   };
 
   const buffer = await buildQuoteWorkbook(
-    { title: quote.title, customerName: quote.customer.name, brand: quote.brand },
+    { title: quote.title, quoteFor: quoteFor(quote), brand: quote.brand },
     quote.lines.map((l) => ({
       lineNo: l.lineNo,
       requirement: l.requirement,
@@ -1027,13 +1003,9 @@ export async function addQuoteMessage(
   const llmCfg = await getEffectiveLlmConfig();
   if (llmCfg.quoteEngine === 'claude' && provider.name !== 'stub') {
     const brands = parseBrands(quote.brand);
-    const rules = await knowledgeRulesForQuote(brands, quotePromptIds(quote));
-    const ruleNames = (await listPromptsForBrands(brands))
-      .filter((p) => {
-        const ids = quotePromptIds(quote);
-        return ids ? ids.includes(p.id) : p.train;
-      })
-      .map((p) => `${p.brand} · ${p.name || `Rule ${p.id}`}`);
+    const rules = await commonRulesForBrands(brands);
+    const currentBoards = (quote.bomJson as unknown as BomBoard[] | null) ?? null;
+    const previousReply = [...quote.messages].reverse().find((m) => m.role === 'ASSISTANT')?.content ?? '';
     const wantsRegen = /\b(re-?generate|re-?run|re-?build|redo|generate again|run again|new output)\b/i.test(content);
     const sources: ChatAttachment[] = attachments.length
       ? attachments
@@ -1047,18 +1019,17 @@ export async function addQuoteMessage(
         const result = await generateWithKnowledge({
           provider,
           brands,
-          ruleFileIds: rules.fileIds,
-          rulesText: rules.inlineText,
-          rulesAllText: rules.allText,
+          ruleFileIds: [],
+          rulesText: rules.text,
           pageSearch: llmCfg.pageSearch,
           customerNotes: content.trim(),
           boqText,
-          customerName: quote.customer.name,
+          quoteFor: quoteFor(quote),
           defaultDiscountPct: 0,
           onProgress: (stage, detail) => setProgress(quoteId, stage, detail),
         });
         setProgress(quoteId, 'save', `Saving ${result.lines.length} line(s) and the BOM`);
-        const reply = knowledgeReply(result, brands, ruleNames, `Regenerated the quote from ${sources.map((a) => a.name).join(', ')}`);
+        const reply = knowledgeReply(result, brands, rules.names, `Regenerated the quote from ${sources.map((a) => a.name).join(', ')}`);
         await saveKnowledgeResult(quoteId, provider.name, result, reply);
         const assistant = await prisma.quoteMessage.findFirstOrThrow({
           where: { quoteId, role: 'ASSISTANT' },
@@ -1071,15 +1042,28 @@ export async function addQuoteMessage(
       const chat = await chatWithKnowledge({
         provider,
         brands,
-        ruleFileIds: rules.fileIds,
-        rulesText: rules.inlineText,
-        customerName: quote.customer.name,
-        currentBoards: (quote.bomJson as unknown as BomBoard[] | null) ?? null,
+        ruleFileIds: [],
+        rulesText: rules.text,
+        quoteFor: quoteFor(quote),
+        currentBoards,
         history: quote.messages.map((m) => ({ role: m.role.toLowerCase() as LlmMessage['role'], content: m.content })),
         message: content || (attachments.length ? '(see attached files)' : ''),
         defaultDiscountPct: 0,
         pageSearch: llmCfg.pageSearch,
       });
+      // Learn from what the user said (background; see rules/learning.service.ts).
+      if (content.trim()) {
+        learnInBackground({
+          quoteId,
+          brands,
+          source: 'CHAT',
+          previousReply,
+          userMessage: content,
+          reply: chat.reply,
+          before: currentBoards,
+          after: chat.result?.boards ?? null,
+        });
+      }
       let changed = false;
       const dl = chat.fileName ? safeName(chat.fileName) : null;
       if (dl) {
@@ -1146,7 +1130,7 @@ export async function addQuoteMessage(
         categoryName: quote.category?.name ?? '',
         defaultDiscountPct: 0,
         customerNotes: steer,
-        brandNotes: await getTrainedPromptText(parseBrands(quote.brand), quotePromptIds(quote)),
+        brandNotes: (await commonRulesForBrands(parseBrands(quote.brand))).text,
         brands: parseBrands(quote.brand),
         pool,
       }).catch((err) => {
@@ -1170,18 +1154,13 @@ export async function addQuoteMessage(
       const feederCount = bom.reduce((n, b) => n + b.feeders.length, 0);
       const itemCount = bom.reduce((n, b) => n + b.feeders.reduce((m, f) => m + f.items.length, 0), 0);
       const brands = parseBrands(quote.brand);
-      const ruleNames = (await listPromptsForBrands(brands))
-        .filter((p) => {
-          const ids = quotePromptIds(quote);
-          return ids ? ids.includes(p.id) : p.train;
-        })
-        .map((p) => `${p.brand} · ${p.name || `Rule ${p.id}`}`);
+      const ruleNames = (await commonRulesForBrands(brands)).names;
       const reply =
         `Regenerated the quote from ${sources.map((a) => a.name).join(', ')}` +
         (attachments.length === 0 && content.trim() ? ` (${content.trim()})` : '') +
         ` — ${feederCount} feeder(s), ${itemCount} item(s), matched ${matchedCount}/${total} line(s).` +
         `\n\nApplied: brands ${brands.join(', ') || '—'}; ` +
-        (ruleNames.length ? `rules ${ruleNames.join(', ')}` : 'no brand rules') +
+        (ruleNames.length ? ruleNames.join(', ') : 'no common rule (add one on the brand page)') +
         `. The updated Excel is ready to download.`;
       const assistant = await prisma.quoteMessage.create({
         data: { quoteId, role: 'ASSISTANT', content: reply },
@@ -1220,7 +1199,7 @@ export async function addQuoteMessage(
   // (rules) and the passages of its reference files that match this message.
   const brands = parseBrands(quote.brand);
   const [brandNotes, snippets] = await Promise.all([
-    getTrainedPromptText(brands, quotePromptIds(quote)),
+    commonRulesForBrands(brands).then((r) => r.text),
     retrieveReferenceSnippets(brands, content),
   ]);
   const knowledge =
@@ -1272,7 +1251,7 @@ export async function addQuoteMessage(
 
   const system = isBom
     ? `You are an agentic quotation assistant editing a feeder-grouped BOM (boards → feeders → items) ` +
-      `for customer "${quote.customer.name}", brand "${quote.brand ?? ''}". Make WHATEVER change the user asks, ` +
+      `for opportunity "${quoteFor(quote)}", brand "${quote.brand ?? ''}". Make WHATEVER change the user asks, ` +
       `combining as many ops as needed.\n\n` +
       `CURRENT BOM:\n${structure}\n${candText}${attachNote}${knowledge}\n\n` +
       `Respond with ONLY a JSON object: { "reply": string, "edits"?: Edit[], "fileName"?: string }\n` +
@@ -1287,7 +1266,7 @@ export async function addQuoteMessage(
       `To LIMIT the quote to one series, removeFeeder/removeItem the others. Prices are filled from the price list automatically — never invent a price or a product not asked for. ` +
       `Only claim a change if you return matching edits.\n` +
       `IMPORTANT: "reply" is plain human text — a short answer of a few sentences at most (for a question, answer it from the quote, the brand rules and the reference text). NEVER put JSON, a BOM, or a product list inside "reply". Return ONLY the JSON object, no code fence.`
-    : `You are an agentic quotation assistant that EDITS a quote for customer "${quote.customer.name}"` +
+    : `You are an agentic quotation assistant that EDITS a quote for opportunity "${quoteFor(quote)}"` +
       (quote.category ? ` (product: ${quote.category.name}, brand: ${quote.brand ?? ''})` : '') +
       `. Current quote lines:\n${linesText}${attachNote}${knowledge}\n\n` +
       `Respond with ONLY a JSON object: { "reply": string, "edits"?: Edit[], "fileName"?: string }\n` +
@@ -1592,4 +1571,33 @@ export async function addQuoteMessage(
 
 export async function deleteQuote(id: number) {
   await prisma.quote.delete({ where: { id } });
+}
+
+/**
+ * The user's 👍 / 👎 on a reply. Stored on the message and reviewed in the
+ * background, so the brand's common rule learns from it. Repeating the same
+ * verdict without a new comment changes nothing.
+ */
+export async function setMessageFeedback(
+  quoteId: number,
+  messageId: number,
+  input: { verdict: Verdict; comment: string },
+) {
+  const message = await prisma.quoteMessage.findFirst({
+    where: { id: messageId, quoteId, role: 'ASSISTANT' },
+    include: { quote: { select: { brand: true, bomJson: true } } },
+  });
+  if (!message) throw HttpError.notFound('Message not found');
+  const { quote, ...own } = message;
+  if (own.feedback === input.verdict && !input.comment) return own;
+  const updated = await prisma.quoteMessage.update({ where: { id: messageId }, data: { feedback: input.verdict } });
+  learnInBackground({
+    quoteId,
+    brands: parseBrands(quote.brand),
+    source: 'BUTTON',
+    previousReply: own.content,
+    userMessage: input.comment,
+    verdict: input.verdict,
+  });
+  return updated;
 }

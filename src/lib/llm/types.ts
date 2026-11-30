@@ -108,6 +108,11 @@ export interface LlmProvider {
 export interface KnowledgeInput {
   /** Provider file ids (Anthropic Files API) attached to the FIRST user turn. */
   fileIds: string[];
+  /**
+   * The first N fileIds are the brand's price lists — identical in every quote and
+   * chat of that brand — so they are cached for 1 hour (the rest for 5 minutes).
+   */
+  stableFileCount?: number;
   /** Price-list pages sent as text after the files (page search), instead of whole files. */
   contextText?: string;
   /** Conversation; the first user turn carries the files, the rest follow. */

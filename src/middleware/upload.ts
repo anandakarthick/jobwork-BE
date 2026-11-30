@@ -35,8 +35,8 @@ export function createUploader(subdir: string) {
 
   const upload = multer({
     storage,
-    // Price-list PDFs can be large (tens of MB), so allow up to 60MB.
-    limits: { fileSize: 60 * 1024 * 1024, files: 20 },
+    // No file-size limit: brand price lists can be very large (ABB's full list is ~135MB).
+    limits: { files: 20 },
     fileFilter: (_req, file, cb) => {
       if (ACCEPTED_MIME.has(file.mimetype)) return cb(null, true);
       cb(new Error(`Unsupported file type: ${file.mimetype}`));

@@ -42,7 +42,9 @@ export interface BomMeta {
   reportTitle?: string;
   projectName: string;
   offerNumber: string;
-  customerName: string;
+  /** CRM opportunity number (quotes made before it: the customer). */
+  crmOpportunityNo: string | null;
+  customerName: string | null;
   revision: string;
 }
 
@@ -195,7 +197,7 @@ export async function buildBomWorkbook(meta: BomMeta, boards: BomBoard[]): Promi
   // Rows 2-3 — project / customer meta.
   const m1 = ws.addRow(['Project Name', meta.projectName, 'Offer Number', meta.offerNumber]);
   paint(m1, LIGHT_FILL, false);
-  const m2 = ws.addRow(['Customer Details', meta.customerName, 'Revision & Date', meta.revision]);
+  const m2 = ws.addRow([meta.crmOpportunityNo ? 'CRM Opportunity No.' : 'Customer Details', meta.crmOpportunityNo ?? meta.customerName ?? '', 'Revision & Date', meta.revision]);
   paint(m2, LIGHT_FILL, false);
 
   // Row 4 — column header.

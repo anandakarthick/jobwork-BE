@@ -3,7 +3,8 @@ import { isValidPermission } from '../../lib/permissions';
 
 const permissionsField = z
   .array(z.string())
-  .transform((arr) => Array.from(new Set(arr)))
+  // Roles saved before customer creation was removed still carry its key: dropped, not refused.
+  .transform((arr) => Array.from(new Set(arr)).filter((p) => p !== 'customers.create'))
   .refine((arr) => arr.every(isValidPermission), {
     message: 'Contains an unknown permission key',
   });
