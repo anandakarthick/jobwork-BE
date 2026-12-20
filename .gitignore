@@ -15,6 +15,7 @@ scripts/__pycache__/
 # Only the sanitized dump is tracked; any other export in db/ stays local
 db/*.sql
 !db/jobwork_local.sql
+!db/jobwork_vectors_postgres.sql
 
 # Local embedding model download (scripts/embed.py)
 .cache/
