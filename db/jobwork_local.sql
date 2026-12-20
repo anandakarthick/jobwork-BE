@@ -891,3 +891,12 @@ CREATE TABLE `smtp_settings` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
+
+-- Placeholder logins (real users, emails and passwords are not in git). Older quotes and
+-- brands point to these ids. Every password is admin123: change them after the first login.
+SET FOREIGN_KEY_CHECKS=0;
+INSERT INTO `users` (`id`,`name`,`email`,`password`,`is_active`,`created_at`,`updated_at`,`role_id`,`phone`) VALUES
+(1,'Admin','admin@jobwork.local','$2a$10$j.i5w6qn6im0fylgYdjKJu1nepaBP5RtRIYqbI6xlrp040GfuH/Ve',1,'2026-07-21 16:27:41.010','2026-07-21 16:27:41.010',1,NULL),
+(2,'Store Manager','manager@jobwork.local','$2a$10$j.i5w6qn6im0fylgYdjKJu1nepaBP5RtRIYqbI6xlrp040GfuH/Ve',1,'2026-08-02 09:29:44.762','2026-08-02 09:29:44.762',2,NULL),
+(4,'Engineer','engineer@jobwork.local','$2a$10$j.i5w6qn6im0fylgYdjKJu1nepaBP5RtRIYqbI6xlrp040GfuH/Ve',1,'2026-08-05 10:57:50.730','2026-08-05 10:57:50.730',1,NULL);
+SET FOREIGN_KEY_CHECKS=1;

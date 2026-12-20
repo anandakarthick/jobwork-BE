@@ -6,17 +6,18 @@
 | `jobwork_vectors_postgres.sql` | PostgreSQL 16 `jobwork_vectors` | Page-search index: 3 price documents, 600 pages, 1,576 chunks with embeddings (`vector(768)`) |
 | `pgvector-pg16-windows/` | — | Ready-built pgvector 0.8.7 for PostgreSQL 16 (Windows x64) + `install-pgvector.bat` |
 
-The MySQL dump is **sanitized**: the tables that hold secrets — `users`, `password_resets`,
-`llm_settings` (API keys) and `smtp_settings` — are created **empty** (structure only), so it is safe
-to keep in the repository. Never commit a full export.
+The MySQL dump is **sanitized**: `password_resets`, `llm_settings` (API keys) and `smtp_settings` are
+created **empty**, and `users` holds only placeholder logins with the ids older records point to
+(`admin@jobwork.local`, `manager@jobwork.local`, `engineer@jobwork.local`, password `admin123`).
+So it is safe to keep in the repository. Never commit a full export.
 
 ## 1. MySQL (XAMPP)
 
 ```bash
 mysql -u root -e "CREATE DATABASE jobwork_local CHARACTER SET utf8mb4"
 mysql -u root jobwork_local < db/jobwork_local.sql
-npm run seed                   # admin@jobwork.local / admin123
 ```
+Log in as `admin@jobwork.local` / `admin123` and change the password.
 
 All migrations up to 2026-11-30 are already applied (`_prisma_migrations` is in the dump).
 Then add the AI provider key under **Settings → API Keys** and SMTP under **Settings → Email**.
