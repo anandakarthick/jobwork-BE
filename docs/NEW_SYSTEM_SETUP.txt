@@ -1,0 +1,162 @@
+JOBWORK - NEW SYSTEM SETUP FROM GIT (WINDOWS)
+=============================================
+
+Code:
+  Backend : https://github.com/anandakarthick/jobwork-BE
+  Frontend: https://github.com/anandakarthick/jobwork-FE
+
+
+1. INSTALL THE SOFTWARE
+-----------------------
+- Git for Windows : https://git-scm.com/download/win
+- Node.js LTS (22 or 24) : https://nodejs.org/en/download
+- XAMPP (MySQL) : https://www.apachefriends.org/download.html
+    Install in C:\xampp, open XAMPP Control Panel, click Start next to MySQL.
+- Python 3.12 64-bit : https://www.python.org/downloads/
+    Tick "Add python.exe to PATH" during install.
+- PostgreSQL 16 (optional, page search) :
+    https://www.enterprisedb.com/downloads/postgres-postgresql-downloads
+    Set port 5433 and write down the postgres password.
+
+Then open a NEW Command Prompt and run:
+
+    py -3 -m pip install pymupdf rapidocr-onnxruntime fastembed
+
+
+2. CLONE THE CODE
+-----------------
+    mkdir C:\jobwork
+    cd C:\jobwork
+    git clone https://github.com/anandakarthick/jobwork-BE.git backend
+    git clone https://github.com/anandakarthick/jobwork-FE.git frontend
+    copy backend\docs\start.bat .
+    copy backend\docs\stop.bat .
+
+The two folders must be named "backend" and "frontend".
+
+
+3. INSTALL THE PACKAGES
+-----------------------
+    cd C:\jobwork\backend
+    npm install
+    npx prisma generate
+
+    cd C:\jobwork\frontend
+    npm install
+
+
+4. RESTORE THE MYSQL DATABASE (XAMPP MySQL must be running)
+-----------------------------------------------------------
+    cd C:\jobwork\backend
+    C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE jobwork_local CHARACTER SET utf8mb4"
+    C:\xampp\mysql\bin\mysql.exe -u root jobwork_local < db\jobwork_local.sql
+
+
+5. RESTORE POSTGRESQL + PGVECTOR (optional, only if PostgreSQL 16 installed)
+----------------------------------------------------------------------------
+a) Right-click this file -> "Run as administrator":
+       C:\jobwork\backend\db\pgvector-pg16-windows\install-pgvector.bat
+
+b) Then run (it asks for the postgres password):
+       cd C:\jobwork\backend
+       "C:\Program Files\PostgreSQL\16\bin\createdb.exe" -h localhost -p 5433 -U postgres jobwork_vectors
+       "C:\Program Files\PostgreSQL\16\bin\psql.exe" -h localhost -p 5433 -U postgres -d jobwork_vectors -f db\jobwork_vectors_postgres.sql
+
+   Or with pgAdmin (PostgreSQL 16 server): create database jobwork_vectors ->
+   Query Tool -> open db\jobwork_vectors_postgres.sql -> Execute (F5).
+
+
+6. CREATE THE FILE  C:\jobwork\backend\.env
+-------------------------------------------
+Open Notepad, paste the lines below, Save As -> "All files" -> name: .env
+
+    NODE_ENV=development
+    PORT=4000
+    DATABASE_URL="mysql://root:@localhost:3306/jobwork_local"
+    JWT_SECRET=put-a-long-random-string-here
+    JWT_EXPIRES_IN=7d
+    CORS_ORIGIN=http://localhost:5175
+    UPLOAD_DIR=uploads
+    LLM_PROVIDER=claude
+    VECTOR_DATABASE_URL=postgresql://postgres:<postgres-password>@localhost:5433/jobwork_vectors
+
+Remove the last line if you skipped step 5.
+The frontend needs no .env file.
+
+
+7. START THE APP
+----------------
+Double-click  C:\jobwork\start.bat
+(If the first run says software was installed, close it and run start.bat again.)
+
+    App     : http://localhost:5175
+    Backend : http://localhost:4000/api/health
+
+To stop: double-click C:\jobwork\stop.bat
+
+
+8. FIRST LOGIN AND SETTINGS
+---------------------------
+Login : admin@jobwork.local
+Pass  : admin123
+(Also manager@jobwork.local and engineer@jobwork.local, same password.)
+Change the password after the first login (avatar, top right).
+
+Settings -> API Keys:
+  - Provider: Claude
+  - Model: claude-sonnet-5-5
+  - Quote engine: Claude knowledge
+  - Paste your Anthropic API key and Workspace ID (wrkspc_...)
+  - Credit balance: the amount you bought
+  - "Send only the matching price-list pages": ON only if step 5 was done
+  - Save
+
+Settings -> Email (SMTP): optional, for emailing quotes.
+
+How to create the Claude / ChatGPT API account, API key and add credit:
+  C:\jobwork\backend\docs\AI_ACCOUNTS_GUIDE.md
+
+
+9. UPLOAD AND TRAIN THE PRICE LISTS (REQUIRED)
+----------------------------------------------
+The price-list PDFs are NOT in git. Get them from the previous owner, then:
+  a) Brands -> open each brand (LK, ABB) -> Edit
+  b) Upload the price-list PDF on each file -> Save
+  c) Click Train on each file (big catalogue: 20-40 minutes the first time)
+
+
+10. CHECK
+---------
+Get Quote -> CRM opportunity number -> choose brand -> attach a BOQ -> Send.
+After 3-6 minutes the priced BOM and the Excel download appear.
+
+
+UPDATE LATER (new code from git)
+--------------------------------
+    cd C:\jobwork\backend
+    git pull
+    npm install
+    npx prisma generate
+    npx prisma migrate deploy
+
+    cd C:\jobwork\frontend
+    git pull
+    npm install
+
+Then stop.bat and start.bat.
+
+
+COMMON PROBLEMS
+---------------
+- "Can't reach database server at localhost:3306"
+      -> Start MySQL in XAMPP.
+- Login page: "Request failed with status code 500"
+      -> Backend not running. Look at the backend window (often MySQL not started).
+- "EADDRINUSE :4000" or ":5175"
+      -> Run stop.bat, then start.bat.
+- 'extension "vector" is not available'
+      -> Do step 5a again as Administrator (PostgreSQL 16 only).
+- "credit balance is too low"
+      -> Add credit at console.anthropic.com -> Settings -> Billing.
+- "No files are trained" / file not found
+      -> Step 9: upload and train the price lists.
